@@ -113,6 +113,56 @@ and a fixed callback port to verify browser login. Then try CIMD if you
 need URL-only registration. This plan has not been tested against an Okta
 tenant. It uses Okta directly, with no Authentik or Caddy in the login path.
 
+### How Okta login reaches the echo tool
+
+Okta signs the access token. Bedrock AgentCore Gateway checks it before
+invoking Lambda. The user's password stays between the browser and Okta.
+
+```mermaid
+sequenceDiagram
+    actor User as User in browser
+    participant Claude as Claude Code
+    participant Okta as Okta
+    participant GW as AgentCore Gateway
+    participant Echo as Echo Lambda
+
+    Note over Claude,GW: Discover where to sign in
+    Claude->>GW: MCP request without a token
+    GW-->>Claude: 401 with resource metadata URL
+    Claude->>GW: Get protected resource metadata
+    GW-->>Claude: Okta issuer and required scope
+    Claude->>Okta: Get OAuth metadata
+    Okta-->>Claude: Authorization and token endpoints
+
+    Note over User,Okta: Sign in with authorization code and PKCE
+    Claude->>User: Open sign-in URL with PKCE challenge
+    User->>Okta: Sign in and complete MFA if required
+    Okta->>Okta: Check app assignment and access policy
+    Okta-->>User: Redirect to localhost with a code
+    User->>Claude: Deliver code to callback
+    Claude->>Okta: Exchange code and PKCE verifier
+    Okta-->>Claude: Signed access token
+
+    Note over Claude,Echo: Invoke the tool
+    Claude->>GW: tools/call test___echo with bearer token
+    opt Signing keys needed
+        GW->>Okta: Fetch OIDC metadata and public keys
+        Okta-->>GW: Issuer and signing keys
+    end
+    GW->>GW: Verify signature, issuer and expiry
+    GW->>GW: Check audience, client ID and mcp.echo scope
+    alt Token valid and access allowed
+        GW->>Echo: Invoke with gateway IAM role
+        Echo-->>GW: Echoed message
+        GW-->>Claude: MCP tool result
+    else Invalid token or insufficient access
+        GW-->>Claude: Reject request without invoking Lambda
+    end
+```
+
+The fixed-port and URL-only options below use the same flow. They differ
+in how Claude identifies itself to Okta and which callback port it uses.
+
 ### 1. Configure the API and check discovery
 
 In **Security → API → Authorization Servers**, use an Okta
