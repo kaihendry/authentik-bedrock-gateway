@@ -35,15 +35,21 @@ def browser_check():
     if (resource["resource"] != URL or
             issuer.rstrip("/") not in [s.rstrip("/") for s in resource["authorization_servers"]]):
         raise SystemExit("Gateway is not configured for Claude login")
-    with http.open(issuer + ".well-known/openid-configuration", timeout=15) as response:
+    if not {"openid", "offline_access"}.issubset(resource["scopes_supported"]):
+        raise SystemExit("Missing gateway login scopes")
+    oauth_metadata = "https://id.dabase.com/.well-known/oauth-authorization-server/application/o/agentcore-echo-claude"
+    with http.open(oauth_metadata, timeout=15) as response:
         metadata = json.load(response)
     endpoint = "https://id.dabase.com/application/o/authorize/"
     if (metadata["issuer"] != issuer or metadata["authorization_endpoint"] != endpoint
+            or metadata.get("client_id_metadata_document_supported") is not True
+            or metadata.get("token_endpoint") != TOKEN_URL
             or "S256" not in metadata["code_challenge_methods_supported"]):
         raise SystemExit("Unexpected Authentik discovery document")
     # Exercise only the first redirect. No browser session or callback is needed.
-    query = urlencode(dict(client_id="agentcore-echo-claude-806486808434",
-                           redirect_uri="http://localhost:8765/callback", resource=URL,
+    port = 49152 + secrets.randbelow(16384)
+    query = urlencode(dict(client_id="https://claude.ai/oauth/claude-code-client-metadata",
+                           redirect_uri=f"http://localhost:{port}/callback", resource=URL,
                            response_type="code", scope="openid offline_access",
                            state=secrets.token_urlsafe(), code_challenge_method="S256",
                            code_challenge=secrets.token_urlsafe(32)))

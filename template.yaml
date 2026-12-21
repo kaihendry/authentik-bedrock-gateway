@@ -71,7 +71,8 @@ Resources:
             - https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration
             - https://id.dabase.com/application/o/agentcore-echo/.well-known/openid-configuration
           AllowedAudience:
-            - !If [BrowserLogin, agentcore-echo-claude-806486808434, agentcore-echo-806486808434]
+            - !If [BrowserLogin, 'https://claude.ai/oauth/claude-code-client-metadata', agentcore-echo-806486808434]
+          AllowedScopes: !If [BrowserLogin, [openid, offline_access], !Ref 'AWS::NoValue']
 
   Target:
     Type: AWS::BedrockAgentCore::GatewayTarget

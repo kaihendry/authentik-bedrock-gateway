@@ -51,13 +51,15 @@ entries:
     id: claude
     identifiers:
       name: AgentCore Echo Claude
-      client_id: agentcore-echo-claude-806486808434
     attrs:
+      # Pin the public identity Claude Code presents during automatic discovery.
+      client_id: https://claude.ai/oauth/claude-code-client-metadata
       client_type: public
       grant_types: [authorization_code, refresh_token]
       redirect_uris:
-        - matching_mode: strict
-          url: http://localhost:8765/callback
+        # Claude starts a loopback listener on a free port for each sign-in.
+        - matching_mode: regex
+          url: '^http://(localhost|127\.0\.0\.1):[1-9][0-9]{3,4}/callback$'
           redirect_uri_type: authorization
       access_token_validity: minutes=5
       refresh_token_validity: hours=8

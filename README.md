@@ -12,50 +12,40 @@ The initial deployment in `eu-west-1` is at
 Run `./stack url` after deploying to get the current URL. A replacement gateway
 gets a new suffix.
 
-## Sign in from a Claude Code project
+## Add to Claude Code
 
-Run the helper from the project where you want to use the gateway. It uses
-`jq` and `./stack url` (AWS profile `agentcore`) to add the server at local
-scope, then launches Claude Code's browser sign-in. Tested with Claude Code
-2.1.353. If you already registered the old header-based entry in this project,
-remove it first with `claude mcp remove --scope local authentik-echo`.
+Run once, from any directory. This makes the server available in all your projects.
 
 ```sh
-/Users/hendry/tmp/806486808434-gateway/claude-add
-claude
+claude mcp add -s user --transport http my-mcp https://authentik-echo-exg89qfufc.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/mcp
 ```
 
-Sign in as `ohendry` on `id.dabase.com` and approve **AgentCore Echo Claude**.
-An existing Authentik session can skip the password screen. Keep port 8765
-free on the machine running Claude. In Claude, check `/mcp`, then ask
-“Call test___echo with the message Hello Kai and show the returned value.”
-Expect `{"echo":"Hello Kai"}`. To repeat login for the registered server run
-`claude mcp login authentik-echo`. To disconnect, run `claude mcp logout authentik-echo`
-and remove the local entry as above.
+In Claude Code, open `/mcp`, choose `my-mcp` and select **Authenticate**.
+You can also run `claude mcp login my-mcp` directly. The add command registers
+the server. Sign-in opens the browser at `id.dabase.com`. Sign in as `ohendry`
+and approve **AgentCore Echo Claude**. An existing session may skip the password
+screen. Ask Claude to “Call test___echo with the message Hello Kai and show
+the result.” Expect `{"echo":"Hello Kai"}`.
 
-For a workstation without AWS access, the equivalent commands for the initial
-deployment are
+To disconnect, run `claude mcp logout my-mcp` then
+`claude mcp remove -s user my-mcp`. If you previously used a project-local
+entry named `authentik-echo`, remove that old entry in its project with
+`claude mcp remove -s local authentik-echo`.
 
-```sh
-claude mcp add-json --scope local authentik-echo '{
-  "type": "http",
-  "url": "https://authentik-echo-exg89qfufc.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/mcp",
-  "oauth": {
-    "clientId": "agentcore-echo-claude-806486808434",
-    "callbackPort": 8765,
-    "authServerMetadataUrl": "https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration",
-    "scopes": "openid offline_access"
-  }
-}'
-claude mcp login authentik-echo
-```
+## How Claude discovers sign-in
 
-The [Claude Code OAuth configuration](https://code.claude.com/docs/en/mcp)
-uses a public client with an exact `http://localhost:8765/callback` redirect,
-authorization code with S256 PKCE and explicit consent. An Authentik policy
-checks the username and PKCE method. Claude manages the five-minute access
-token and can request a refresh token through `offline_access`. Keep tokens,
-secrets and `.envrc` out of Git, shell arguments and logs.
+The gateway advertises the dedicated Authentik provider. A single RFC 8414
+route on the Authentik Caddy host tells [Claude Code](https://code.claude.com/docs/en/mcp)
+to use its [public client metadata URL](https://claude.ai/oauth/claude-code-client-metadata)
+as the client ID. This exact URL is registered in Authentik and allowed by
+the gateway. This is a pinned registration for Claude Code. It creates no
+dynamic clients and needs no client secret. The original Authentik OIDC
+discovery document still supplies AWS with its issuer and signing keys.
+
+The browser flow requires S256 PKCE and a loopback callback at `/callback`
+on Claude's chosen port. The login policy allows only `ohendry`. Claude handles
+token exchange and refresh. Keep credentials, tokens and `.envrc` out of Git
+and logs.
 
 ## Deploy the infrastructure
 
@@ -74,11 +64,20 @@ AgentCore provisioning permissions. No AWS credentials go into the template.
    streams it into a temporary directory in the server container, outside
    automatic discovery. It defaults to dry run. It does not supply a secret
    or change any existing user.
-3. Check discovery, then validate and deploy the stack with its two IAM roles.
+3. On five, compare `id.dabase.com.conf` in this repo with
+   `~/authentik/id.dabase.com.conf` and the active copy at
+   `/etc/caddy/caddy.conf.d/id.dabase.com.conf`. Back up the originals.
+   Merge the single OAuth metadata route into both copies, keeping other
+   paths proxied to Authentik. Preserve unrelated site settings. Run
+   `sudo caddy validate --config /etc/caddy/Caddyfile` and, on success,
+   `sudo caddy reload --config /etc/caddy/Caddyfile`. The deployed host
+   has a backup at `~/authentik/id.dabase.com.conf.pre-agentcore`.
+4. Check both discovery endpoints, then validate and deploy the stack.
 
 ```sh
 ./blueprint --dry-run
 ./blueprint --apply
+curl -fsS https://id.dabase.com/.well-known/oauth-authorization-server/application/o/agentcore-echo-claude
 curl -fsS https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration
 ./stack validate
 ./stack deploy
@@ -94,7 +93,7 @@ Complete the user sign-in and tool test in Claude as described above.
 The [CUSTOM_JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-create-api.html)
 uses a single provider-specific issuer and audience. The default deployment
 trusts `https://id.dabase.com/application/o/agentcore-echo-claude/` and
-`agentcore-echo-claude-806486808434`. The earlier confidential service client
+`https://claude.ai/oauth/claude-code-client-metadata`. The earlier confidential service client
 remains separate. Its tokens are rejected in browser mode.
 
 ### Optional service test for operators
@@ -130,3 +129,6 @@ under `goauthentik.io/apps/agentcore-echo` on first use.
    service only** expression policies. Delete only the generated service account
    above after verifying its path and type. Keep `ohendry`, the shared signing
    key, mappings, flows and all other users and clients intact.
+4. Remove the gateway-specific metadata route from both copies of the
+   Authentik Caddy site. Preserve the Authentik reverse proxy and any later
+   changes. Validate and reload Caddy as above.
