@@ -24,28 +24,83 @@ In Claude Code, open `/mcp`, choose `my-mcp` and select **Authenticate**.
 You can also run `claude mcp login my-mcp` directly. The add command registers
 the server. Sign-in opens the browser at `id.dabase.com`. Sign in as `ohendry`
 and approve **AgentCore Echo Claude**. An existing session may skip the password
-screen. Ask Claude to “Call test___echo with the message Hello Kai and show
-the result.” Expect `{"echo":"Hello Kai"}`.
+screen.
+
+## Test my-mcp after signing in
+
+Run `claude mcp get my-mcp` in a terminal. Look for **Connected**. In Claude
+Code, open `/mcp` and select `my-mcp` to check that it offers `test___echo`.
+The name combines the AgentCore target `test`, three underscores and the
+tool name `echo`.
+
+Paste this into Claude Code, changing the message if you like.
+
+> Use the my-mcp server to call test___echo with message "Kai-7319".
+> Show the tool result. If you cannot call it, report the error.
+
+Approve the call if prompted. Look for the **tool call** in the conversation
+and expand its result. The Lambda should return
+
+```json
+{"echo":"Kai-7319"}
+```
+
+The tool call confirms that Claude reached the Lambda through the gateway.
+A plain text reply alone could just be Claude repeating the prompt.
+Use a non-sensitive string of at most 1024 characters.
+
+If Claude shows **Needs authentication**, run `claude mcp login my-mcp`.
+If switching accounts lands you on an “internal users” error, leave
+`ohendry` signed in and run that command again. The error comes from the
+Authentik dashboard. Restarting login from Claude returns you to the
+application consent flow. No account type change is needed.
+
+### Disconnect
 
 To disconnect, run `claude mcp logout my-mcp` then
 `claude mcp remove -s user my-mcp`. If you previously used a project-local
 entry named `authentik-echo`, remove that old entry in its project with
 `claude mcp remove -s local authentik-echo`.
 
-## How Claude discovers sign-in
+## Why adding just the URL works
 
-The gateway advertises the dedicated Authentik provider. A single RFC 8414
-route on the Authentik Caddy host tells [Claude Code](https://code.claude.com/docs/en/mcp)
-to use its [public client metadata URL](https://claude.ai/oauth/claude-code-client-metadata)
-as the client ID. This exact URL is registered in Authentik and allowed by
-the gateway. This is a pinned registration for Claude Code. It creates no
-dynamic clients and needs no client secret. The original Authentik OIDC
-discovery document still supplies AWS with its issuer and signing keys.
+**The breakthrough was letting Claude identify itself with its own public
+URL.** [Claude Code](https://code.claude.com/docs/en/mcp) supports a Client ID
+Metadata Document (CIMD). Its URL doubles as the OAuth client ID.
+We registered [Claude's published URL](https://claude.ai/oauth/claude-code-client-metadata)
+once in Authentik and used the same string as the JWT audience in AgentCore.
 
-The browser flow requires S256 PKCE and a loopback callback at `/callback`
-on Claude's chosen port. The login policy allows only `ohendry`. Claude handles
-token exchange and refresh. Keep credentials, tokens and `.envrc` out of Git
-and logs.
+The first URL-only attempt failed before browser login. Claude tried Dynamic
+Client Registration, but [Authentik's registration endpoint](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/dynamic-client-registration/)
+requires a bearer token with registration privileges. A new Claude install
+doesn't have one. Supplying a client ID and callback port manually worked,
+but every user would have needed those details.
+
+The missing piece was **advertising the metadata option**. These are the
+steps in the setup tested with Claude Code 2.1.353 and Authentik 2026.11.1.
+
+1. AgentCore rejects an anonymous request with HTTP 401. Its
+   [protected resource metadata](https://authentik-echo-exg89qfufc.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/.well-known/oauth-protected-resource)
+   tells Claude which Authentik provider to use and advertises `openid` and
+   `offline_access`.
+2. Claude reads the provider's [OAuth discovery document](https://id.dabase.com/.well-known/oauth-authorization-server/application/o/agentcore-echo-claude).
+   [One Caddy route](id.dabase.com.conf) serves that exact path with
+   `"client_id_metadata_document_supported": true`. Claude now sends
+   `https://claude.ai/oauth/claude-code-client-metadata` as its client ID.
+3. [The Authentik Blueprint](authentik.yaml) registers that public client
+   in advance. It accepts Claude's randomly chosen port only on
+   `localhost` or `127.0.0.1` at `/callback`. The policy requires `ohendry`
+   and S256 PKCE. After consent, Claude exchanges the code and manages refresh.
+4. [AgentCore](template.yaml) uses Authentik's separate
+   [OIDC discovery document](https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration)
+   to find the issuer and signing keys. It checks the JWT against the
+   Claude audience before invoking the tool.
+
+This setup supports the specific Claude Code client registered here. The new
+Caddy route serves only static public metadata. Authentik still handles login
+and issues tokens. If the provider slug or endpoints change, update the Caddy
+document alongside the Blueprint and gateway. Keep credentials, tokens and
+`.envrc` out of Git and logs.
 
 ## Deploy the infrastructure
 
