@@ -12,6 +12,9 @@ The initial deployment in `eu-west-1` is at
 Run `./stack url` after deploying to get the current URL. A replacement gateway
 gets a new suffix.
 
+Planning an Okta deployment? See [Moving browser login to Okta](#moving-browser-login-to-okta).
+The running demo and deployment scripts still use Authentik.
+
 ## Add to Claude Code
 
 Run once, from any directory. This makes the server available in all your projects.
@@ -101,6 +104,153 @@ Caddy route serves only static public metadata. Authentik still handles login
 and issues tokens. If the provider slug or endpoints change, update the Caddy
 document alongside the Blueprint and gateway. Keep credentials, tokens and
 `.envrc` out of Git and logs.
+
+## Moving browser login to Okta
+
+**Okta publishes both discovery paths. The part to test is whether Claude
+can identify itself using only the gateway URL.** Start with a native app
+and a fixed callback port to verify browser login. Then try CIMD if you
+need URL-only registration. This plan has not been tested against an Okta
+tenant. It uses Okta directly, with no Authentik or Caddy in the login path.
+
+### 1. Configure the API and check discovery
+
+In **Security → API → Authorization Servers**, use an Okta
+[custom authorization server](https://developer.okta.com/docs/concepts/auth-servers/).
+The org server issues access tokens for Okta's own APIs. Production use of a
+custom server requires API Access Management. The `default` server, if
+available, is a custom server. Check that it has an applicable access policy.
+
+Set the API audience to the exact deployed gateway URL including `/mcp`.
+This aligns the [MCP resource parameter](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#resource-parameter-implementation)
+with the intended recipient of the access token. Define a custom scope
+`mcp.echo`. Use the same Okta domain throughout, including any custom domain.
+Replace the example domain and server ID below.
+
+```sh
+okta=https://example.okta.com
+as_id=default
+issuer="$okta/oauth2/$as_id"
+curl -fsS "$okta/.well-known/oauth-authorization-server/oauth2/$as_id" |
+  jq '{issuer, authorization_endpoint, token_endpoint, code_challenge_methods_supported,
+       client_id_metadata_document_supported, registration_endpoint}'
+curl -fsS "$issuer/.well-known/openid-configuration" | jq '{issuer, jwks_uri}'
+```
+
+The first document is for Claude. The second is for AgentCore. Both should
+report exactly `$issuer`. Check for S256 and a reachable signing key set.
+Okta can omit custom scopes from discovery, so verify `mcp.echo` in the
+authorization server configuration.
+
+### 2. Choose how Claude identifies itself
+
+**For URL-only setup**, check that the org has
+[Okta CIMD registration](https://developer.okta.com/docs/guides/app-cimd-registration/main/)
+enabled and that Claude sees `client_id_metadata_document_supported: true`.
+Register a new custom OIDC native app through the Okta Apps API with
+`settings.oauthClient.cimdClient` set to `true` and `cimdUrl` set to
+`https://claude.ai/oauth/claude-code-client-metadata`. Use the exact URL.
+Okta reads the client settings from that document. Conversion of an existing
+app is permanent, so use a new integration for the pilot.
+
+**Verify compatibility before rollout.** [Claude's document](https://claude.ai/oauth/claude-code-client-metadata)
+declares a public client with `token_endpoint_auth_method: none`, loopback
+callbacks without ports, and no signing keys. Okta documents PKCE for public
+clients but also lists a key requirement for CIMD. Test the actual code
+exchange and Claude's random loopback port. Accepting the registration URL
+alone proves neither. A `registration_endpoint` alone also doesn't guarantee
+anonymous registration. Okta has a separate
+[`okta.clients.register` permission](https://developer.okta.com/docs/api/oauth2/).
+Do not give that privilege to Claude or advertise unsupported capabilities
+with a copy of the Caddy route.
+
+**For the fixed-port setup**, create an [OIDC Native Application](https://developer.okta.com/docs/guides/implement-grant-type/authcodepkce/main/)
+with client authentication **None**, Authorization Code with S256 PKCE,
+Refresh Token and the exact sign-in redirect URI `http://localhost:8765/callback`.
+Keep the Okta-generated public client ID. This still gives users browser
+login without distributing a secret.
+
+For either path, assign only the intended test group to the app. Create an
+[access policy and rule](https://developer.okta.com/docs/guides/customize-authz-server/main/)
+for that app and group covering the grants above and the scopes
+`mcp.echo`, `openid` and `offline_access`. Check rule priority. For CIMD,
+use the app instance ID in the policy's `clients.cimd` condition as Okta
+documents. Group assignment replaces the Authentik `ohendry` policy.
+
+### 3. Configure the gateway's JWT authorizer
+
+For an Okta pilot, adapt `Gateway.Properties.AuthorizerConfiguration` in
+[template.yaml](template.yaml). Keep `AuthorizerType: CUSTOM_JWT`. This
+example assumes the native app. Substitute your issuer, actual MCP URL and
+public client ID. For CIMD, change `MatchValueString` to Claude's metadata URL.
+
+```yaml
+AuthorizerConfiguration:
+  CustomJWTAuthorizer:
+    DiscoveryUrl: https://example.okta.com/oauth2/default/.well-known/openid-configuration
+    AllowedAudience: ['https://example-gateway.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/mcp']
+    AllowedScopes: [mcp.echo]
+    CustomClaims:
+      - InboundTokenClaimName: cid
+        InboundTokenClaimValueType: STRING
+        AuthorizingClaimMatchValue:
+          ClaimMatchOperator: EQUALS
+          ClaimMatchValue:
+            MatchValueString: 'REPLACE_WITH_OKTA_CLIENT_ID'
+```
+
+Check the [Okta access token claims](https://developer.okta.com/docs/concepts/oauth-claims/)
+locally without printing tokens. Expect `iss` to match the custom server,
+`aud` to identify the gateway, `cid` to identify Claude and `scp` to
+include `mcp.echo`. [AgentCore's JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/inbound-jwt-authorizer.html)
+checks `AllowedClients` against `client_id`, hence the explicit `cid` rule.
+Any one allowed scope suffices, so keep only `mcp.echo` in `AllowedScopes`.
+Test that a token without it fails, even if it has `openid` or `offline_access`.
+
+### 4. Pilot and cut over
+
+Use a separate test gateway and Claude name. The current `./stack deploy`
+selects Authentik and `./smoke` expects Authentik discovery. Neither installs
+or validates Okta. Parameterize those choices before automating a cutover.
+Check the pilot's HTTP 401 challenge and protected resource metadata first.
+`authorization_servers` should identify the Okta issuer.
+
+```sh
+gateway='https://example-gateway.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/mcp'
+curl -sS -D - -o /dev/null -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$gateway" |
+  grep -Ei '^HTTP/|^www-authenticate:'
+curl -fsS "${gateway%/mcp}/.well-known/oauth-protected-resource" |
+  jq '{resource, authorization_servers, scopes_supported}'
+```
+
+For the native app, substitute the generated public ID and run
+
+```sh
+client_id='REPLACE_WITH_OKTA_CLIENT_ID'
+claude mcp add -s user --transport http --client-id "$client_id" \
+  --callback-port 8765 okta-echo "$gateway"
+```
+
+For CIMD, run `claude mcp add -s user --transport http okta-echo "$gateway"`
+instead. If switching paths, update the gateway's `cid` rule and remove
+the previous pilot entry with `claude mcp remove -s user okta-echo` first.
+Then sign in and check the connection.
+
+```sh
+claude mcp login okta-echo
+claude mcp get okta-echo
+```
+
+If automatic discovery or scope selection fails, use
+[Claude Code's OAuth settings](https://code.claude.com/docs/en/mcp)
+to set `oauth.authServerMetadataUrl` to the first discovery URL and
+`oauth.scopes` to `openid offline_access mcp.echo`.
+Confirm an assigned user can list and invoke `test___echo` and refresh
+the session. Verify rejection for an unassigned user, a wrong audience
+and a missing API scope. Keep the shared Authentik setup for `my-skills`
+until that separate Runtime has migrated too.
 
 ## Deploy the infrastructure
 
