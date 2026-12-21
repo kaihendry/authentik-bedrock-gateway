@@ -3,9 +3,10 @@ import getpass
 import json
 import os
 import re
+import secrets
 import sys
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 CLIENT = "agentcore-echo-806486808434"
@@ -24,6 +25,36 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 http = build_opener(NoRedirect)
+
+
+def browser_check():
+    issuer = "https://id.dabase.com/application/o/agentcore-echo-claude/"
+    metadata_url = urljoin(URL, "/.well-known/oauth-protected-resource")
+    with http.open(metadata_url, timeout=15) as response:
+        resource = json.load(response)
+    if (resource["resource"] != URL or
+            issuer.rstrip("/") not in [s.rstrip("/") for s in resource["authorization_servers"]]):
+        raise SystemExit("Gateway is not configured for Claude login")
+    with http.open(issuer + ".well-known/openid-configuration", timeout=15) as response:
+        metadata = json.load(response)
+    endpoint = "https://id.dabase.com/application/o/authorize/"
+    if (metadata["issuer"] != issuer or metadata["authorization_endpoint"] != endpoint
+            or "S256" not in metadata["code_challenge_methods_supported"]):
+        raise SystemExit("Unexpected Authentik discovery document")
+    # Exercise only the first redirect. No browser session or callback is needed.
+    query = urlencode(dict(client_id="agentcore-echo-claude-806486808434",
+                           redirect_uri="http://localhost:8765/callback", resource=URL,
+                           response_type="code", scope="openid offline_access",
+                           state=secrets.token_urlsafe(), code_challenge_method="S256",
+                           code_challenge=secrets.token_urlsafe(32)))
+    try:
+        http.open(endpoint + "?" + query, timeout=15)
+    except HTTPError as error:
+        location = urljoin(endpoint, error.headers.get("Location", ""))
+        if error.code == 302 and location.startswith("https://id.dabase.com/if/flow/"):
+            print("PKCE authorization redirects to Authentik. Sign in with Claude to test echo.")
+            return
+    raise SystemExit("Expected a redirect to Authentik sign-in")
 
 
 def token():
@@ -65,6 +96,8 @@ def test():
         print("Anonymous tools/list rejected, HTTP", error.code)
     if os.environ.get("ANONYMOUS_ONLY") == "1":
         return
+    if os.environ.get("BROWSER_CHECK") == "1":
+        return browser_check()
 
     bearer = token()
     tools = rpc("tools/list", {}, bearer)["tools"]

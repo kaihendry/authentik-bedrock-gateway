@@ -12,7 +12,52 @@ The initial deployment in `eu-west-1` is at
 Run `./stack url` after deploying to get the current URL. A replacement gateway
 gets a new suffix.
 
-## Set up
+## Sign in from a Claude Code project
+
+Run the helper from the project where you want to use the gateway. It uses
+`jq` and `./stack url` (AWS profile `agentcore`) to add the server at local
+scope, then launches Claude Code's browser sign-in. Tested with Claude Code
+2.1.353. If you already registered the old header-based entry in this project,
+remove it first with `claude mcp remove --scope local authentik-echo`.
+
+```sh
+/Users/hendry/tmp/806486808434-gateway/claude-add
+claude
+```
+
+Sign in as `ohendry` on `id.dabase.com` and approve **AgentCore Echo Claude**.
+An existing Authentik session can skip the password screen. Keep port 8765
+free on the machine running Claude. In Claude, check `/mcp`, then ask
+“Call test___echo with the message Hello Kai and show the returned value.”
+Expect `{"echo":"Hello Kai"}`. To repeat login for the registered server run
+`claude mcp login authentik-echo`. To disconnect, run `claude mcp logout authentik-echo`
+and remove the local entry as above.
+
+For a workstation without AWS access, the equivalent commands for the initial
+deployment are
+
+```sh
+claude mcp add-json --scope local authentik-echo '{
+  "type": "http",
+  "url": "https://authentik-echo-exg89qfufc.gateway.bedrock-agentcore.eu-west-1.amazonaws.com/mcp",
+  "oauth": {
+    "clientId": "agentcore-echo-claude-806486808434",
+    "callbackPort": 8765,
+    "authServerMetadataUrl": "https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration",
+    "scopes": "openid offline_access"
+  }
+}'
+claude mcp login authentik-echo
+```
+
+The [Claude Code OAuth configuration](https://code.claude.com/docs/en/mcp)
+uses a public client with an exact `http://localhost:8765/callback` redirect,
+authorization code with S256 PKCE and explicit consent. An Authentik policy
+checks the username and PKCE method. Claude manages the five-minute access
+token and can request a refresh token through `offline_access`. Keep tokens,
+secrets and `.envrc` out of Git, shell arguments and logs.
+
+## Deploy the infrastructure
 
 Use AWS CLI v2 with a signed-in `agentcore` profile configured for `eu-west-1`,
 and SSH access to `five` with Docker Compose access in `~/authentik`. The stack
@@ -21,10 +66,10 @@ before each operation. Use the helper for deployment and deletion. The deploying
 principal needs CloudFormation, IAM role creation and passing, Lambda and
 AgentCore provisioning permissions. No AWS credentials go into the template.
 
-1. On a fresh install, check that the names in `authentik.yaml`, the client ID
-   and the generated username below are unused. For a repeat install, verify
+1. On a fresh install, check that the names in `authentik.yaml`, the client IDs
+   and the generated service account username below are unused. For a repeat install, verify
    they belong to this test. The Blueprint references Authentik's default flows,
-   OpenID scope mapping and RSA signing certificate. It was tested on 2026.11.1.
+   OpenID and offline access scope mappings and RSA signing certificate. It was tested on 2026.11.1.
 2. From this directory, validate and import the native Blueprint. The helper
    streams it into a temporary directory in the server container, outside
    automatic discovery. It defaults to dry run. It does not supply a secret
@@ -34,61 +79,54 @@ AgentCore provisioning permissions. No AWS credentials go into the template.
 ```sh
 ./blueprint --dry-run
 ./blueprint --apply
-curl -fsS https://id.dabase.com/application/o/agentcore-echo/.well-known/openid-configuration
+curl -fsS https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration
 ./stack validate
 ./stack deploy
 ./stack url
 ```
 
-## Authenticate and test
+## Test the deployed login
 
-This is a [machine-to-machine client](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/machine_to_machine/).
-Authentik generates and stores the confidential client's secret. On first use,
-Authentik creates the service account `ak-AgentCore Echo Test-client_credentials`
-under `goauthentik.io/apps/agentcore-echo`. An application policy restricts
-access to this identity. There is no browser callback.
+Run `./smoke` to check anonymous rejection, protected resource metadata,
+discovery and the redirect to Authentik without entering any credentials.
+Complete the user sign-in and tool test in Claude as described above.
 
-`./smoke` runs the test inside the Authentik server container on five, keeping
-the secret there. It obtains a five-minute access token and presents it over
-HTTPS to the gateway. The test requires anonymous rejection (HTTP 401 or 403),
-exactly one tool from authenticated `tools/list`, and an exact echo from
-`tools/call`. It prints no credentials. Use only non-sensitive test messages.
+The [CUSTOM_JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-create-api.html)
+uses a single provider-specific issuer and audience. The default deployment
+trusts `https://id.dabase.com/application/o/agentcore-echo-claude/` and
+`agentcore-echo-claude-806486808434`. The earlier confidential service client
+remains separate. Its tokens are rejected in browser mode.
+
+### Optional service test for operators
+
+Switching the stack to the service client **interrupts browser access**.
+Only use this for a dedicated machine-to-machine test window. Restore browser
+login with `./stack deploy` afterwards, even if the service test fails.
 
 ```sh
+./stack deploy-service
+./smoke --service
+./stack deploy
 ./smoke
 ```
 
-To check just the anonymous request locally with Python 3, run
-
-```sh
-GATEWAY_URL="$(./stack url)" ANONYMOUS_ONLY=1 python3 smoke.py
-```
-
-For a local authenticated test, run `GATEWAY_URL="$(./stack url)" python3 smoke.py`
-and enter the dedicated provider's client secret at the hidden prompt. Keep
-secrets, tokens and `.envrc` out of Git, command arguments and logs. Avoid
-shell tracing and verbose HTTP debugging.
-
-For another MCP client, POST form fields `grant_type=client_credentials`,
-`scope=openid`, `client_id=agentcore-echo-806486808434` and `client_secret`
-to <https://id.dabase.com/application/o/token/>. Use the returned
-`access_token` in the Authorization header as a Bearer token on each JSON-RPC
-POST to the MCP URL. Send `Content-Type: application/json` and
-`Accept: application/json, text/event-stream`. The [CUSTOM_JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-create-api.html)
-uses the per-provider discovery document above and requires the dedicated
-client ID in `aud`. The issuer is `https://id.dabase.com/application/o/agentcore-echo/`.
+Service mode trusts the `agentcore-echo` issuer and audience
+`agentcore-echo-806486808434`. The service test runs in the Authentik server
+container on five, leaving its secret there. It checks anonymous rejection,
+authenticated `tools/list` and the exact `tools/call` echo response. Authentik
+generates the service account `ak-AgentCore Echo Test-client_credentials`
+under `goauthentik.io/apps/agentcore-echo` on first use.
 
 ## Tear down
 
 1. Run `./stack delete` in the deployment region. It checks STS, deletes
    `authentik-echo` and waits for removal of the target, gateway, function and
    both roles. AWS usage charges can apply while using the gateway and Lambda.
-2. In Authentik Admin, open **Applications → Applications** and verify the
-   slug `agentcore-echo`. Remove its policy binding and the **AgentCore Echo Test**
-   application. Check the deletion preview before confirming. Under **Providers**,
-   delete only the associated provider with client ID `agentcore-echo-806486808434`
-   if still present.
-3. Remove the now-unused **AgentCore Echo Test service only** expression policy
-   and only the generated service account named above, after checking its path
-   and type. Leave shared signing keys, mappings, flows, users and other clients
-   intact. No Blueprint file remains on the host.
+2. In Authentik Admin, verify the application slugs `agentcore-echo-claude`
+   and `agentcore-echo`. Remove their policy bindings, these two applications
+   and the associated **AgentCore Echo Claude** and **AgentCore Echo Test**
+   providers. Check each deletion preview before confirming.
+3. Remove the unused **AgentCore Echo Claude login** and **AgentCore Echo Test
+   service only** expression policies. Delete only the generated service account
+   above after verifying its path and type. Keep `ohendry`, the shared signing
+   key, mappings, flows and all other users and clients intact.

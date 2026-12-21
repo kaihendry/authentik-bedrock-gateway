@@ -1,5 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Authentik protected AgentCore MCP echo test
+Parameters:
+  Client:
+    Type: String
+    Default: claude
+    AllowedValues: [claude, service]
+Conditions:
+  BrowserLogin: !Equals [!Ref Client, claude]
 Resources:
   LambdaRole:
     Type: AWS::IAM::Role
@@ -59,8 +66,12 @@ Resources:
       AuthorizerType: CUSTOM_JWT
       AuthorizerConfiguration:
         CustomJWTAuthorizer:
-          DiscoveryUrl: https://id.dabase.com/application/o/agentcore-echo/.well-known/openid-configuration
-          AllowedAudience: [agentcore-echo-806486808434]
+          DiscoveryUrl: !If
+            - BrowserLogin
+            - https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration
+            - https://id.dabase.com/application/o/agentcore-echo/.well-known/openid-configuration
+          AllowedAudience:
+            - !If [BrowserLogin, agentcore-echo-claude-806486808434, agentcore-echo-806486808434]
 
   Target:
     Type: AWS::BedrockAgentCore::GatewayTarget

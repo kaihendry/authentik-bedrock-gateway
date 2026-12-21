@@ -19,8 +19,11 @@ echo "Verified STS account $account in $region" >&2
 case "${1:-}" in
     validate)
         agentcore_aws cloudformation validate-template --template-body file://template.yaml ;;
-    deploy)
+    deploy|deploy-service)
+        client=claude
+        if [ "$1" = deploy-service ]; then client=service; fi
         agentcore_aws cloudformation deploy --stack-name "$stack" \
+            --parameter-overrides "Client=$client" \
             --template-file template.yaml --capabilities CAPABILITY_IAM \
             --no-fail-on-empty-changeset ;;
     url)
@@ -29,5 +32,5 @@ case "${1:-}" in
     delete)
         agentcore_aws cloudformation delete-stack --stack-name "$stack"
         agentcore_aws cloudformation wait stack-delete-complete --stack-name "$stack" ;;
-    *) echo "Usage: ./stack validate|deploy|url|delete" >&2; exit 2 ;;
+    *) echo "Usage: ./stack validate|deploy|deploy-service|url|delete" >&2; exit 2 ;;
 esac

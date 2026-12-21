@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stay in the caller's project. Claude stores --scope local against the cwd.
+set -eu
+url=$("$(dirname "$0")/stack" url)
+case "$url" in
+    https://authentik-echo-*.gateway.bedrock-agentcore.*.amazonaws.com/mcp) ;;
+    *) echo "Unexpected gateway URL" >&2; exit 1 ;;
+esac
+unset MCP_CLIENT_SECRET
+claude mcp add-json --scope local authentik-echo "$(jq -nc --arg url "$url" '{
+    type: "http",
+    url: $url,
+    oauth: {
+        clientId: "agentcore-echo-claude-806486808434",
+        callbackPort: 8765,
+        authServerMetadataUrl: "https://id.dabase.com/application/o/agentcore-echo-claude/.well-known/openid-configuration",
+        scopes: "openid offline_access"
+    }
+}')"
+exec claude mcp login authentik-echo "$@"
