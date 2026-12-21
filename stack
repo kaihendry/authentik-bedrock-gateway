@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export AWS_PROFILE=agentcore AWS_PAGER=""
+stack=authentik-echo
+region=$(aws --profile agentcore configure get region)
+[ -n "$region" ] || exit 1
+
+agentcore_aws() {
+    aws --profile agentcore --region "$region" "$@"
+}
+account=$(agentcore_aws sts get-caller-identity --query Account --output text)
+if [ "$account" != 806486808434 ]; then
+    echo "Unexpected AWS account, stopping" >&2
+    exit 1
+fi
+echo "Verified STS account $account in $region" >&2
+
+case "${1:-}" in
+    validate)
+        agentcore_aws cloudformation validate-template --template-body file://template.yaml ;;
+    deploy)
+        agentcore_aws cloudformation deploy --stack-name "$stack" \
+            --template-file template.yaml --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset ;;
+    url)
+        agentcore_aws cloudformation describe-stacks --stack-name "$stack" \
+            --query "Stacks[0].Outputs[?OutputKey=='GatewayUrl'].OutputValue | [0]" --output text ;;
+    delete)
+        agentcore_aws cloudformation delete-stack --stack-name "$stack"
+        agentcore_aws cloudformation wait stack-delete-complete --stack-name "$stack" ;;
+    *) echo "Usage: ./stack validate|deploy|url|delete" >&2; exit 2 ;;
+esac

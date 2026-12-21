@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$#"."${1:-}" in
+    0.|1.--dry-run) flag=--dry-run ;;
+    1.--apply) flag= ;;
+    *) echo "Usage: ./blueprint [--dry-run|--apply]" >&2; exit 2 ;;
+esac
+
+# Keep the temporary file outside the worker's watched directories.
+script=$(cat <<'SH'
+dir=$(mktemp -d)
+trap "rm -f $dir/echo.yaml; rmdir $dir" EXIT
+cat > "$dir/echo.yaml"
+AUTHENTIK_BLUEPRINTS_DIR="$dir" ak apply_blueprint "$@" echo.yaml
+SH
+)
+ssh -T five "cd ~/authentik && docker compose exec -T server sh -ec '$script' sh $flag" < authentik.yaml
